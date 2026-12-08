@@ -87,6 +87,14 @@ def main():
     for name in missing_reference:
         print(f"NOREF {name}")
 
+    # The slot counter decides when to trade; check it on both extremes.
+    for ref, want in (("ui-images/trade in empty.png", 0),
+                      ("ui-images/trade in filled.png", 5)):
+        got = bot.count_filled_slots(cv2.imread(ref))
+        if got != want:
+            failures += 1
+        print(f"{'OK' if got == want else 'FAIL':5s} slots in {ref}: {got}, want {want}")
+
     print()
     print(f"{failures} region(s) wrong")
     return 1 if failures else 0

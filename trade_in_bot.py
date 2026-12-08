@@ -681,7 +681,8 @@ def find_first(template_names, screenshot=None, confidence=None):
     return None
 
 
-def click_first(template_names, timeout=None, delay_after=None, confidence=None):
+def click_first(template_names, timeout=None, delay_after=None, confidence=None,
+                debug=True):
     """Wait for any of several interchangeable templates, then click it.
 
     Args:
@@ -689,6 +690,7 @@ def click_first(template_names, timeout=None, delay_after=None, confidence=None)
         timeout: Max seconds to wait. Defaults to WAIT_TIMEOUT.
         delay_after: Seconds to wait after clicking. Defaults to CLICK_DELAY.
         confidence: Minimum match confidence.
+        debug: Save a screenshot on timeout. Off where a timeout is expected.
 
     Returns:
         (x, y) that was clicked.
@@ -717,10 +719,11 @@ def click_first(template_names, timeout=None, delay_after=None, confidence=None)
             maybe_focus()
         time.sleep(POLL_INTERVAL)
 
-    debug_path = save_debug_screenshot("timeout_looking_for_" + names[0])
-    raise TimeoutError(
-        f"Timeout after {time.time() - start:.1f}s looking for any of "
-        f"{names}. Debug screenshot saved to: {debug_path}")
+    msg = f"Timeout after {time.time() - start:.1f}s looking for any of {names}."
+    if debug:
+        msg += " Debug screenshot saved to: " + save_debug_screenshot(
+            "timeout_looking_for_" + names[0])
+    raise TimeoutError(msg)
 
 
 def is_on_screen(template_name, screenshot=None, region="auto"):
@@ -771,34 +774,42 @@ def get_inventory_position(index):
 
 
 
+EMPTY_SLOTS_REF = os.path.join("ui-images", "trade in empty.png")
+_empty_slots = None
+
+
 def count_filled_slots(screenshot=None):
-    """Count how many of the 5 trade-in slots are filled by checking pixel variance.
+    """Count how many of the 5 trade-in slots are filled.
 
-    Filled slots have a detailed item image (high pixel variance).
-    Empty slots are mostly uniform dark with a faint number (low variance).
+    An empty slot is drawn identically every time, so each slot is compared
+    with the same slot in a reference shot of the empty trade-in screen: an
+    empty one differs by 0, a filled one by 22 or more. Measuring the slot's
+    own contrast instead misses dark items such as Ink (std 26.8 against
+    27.0 for an empty slot), which made the bot click on into TOO MANY ITEMS.
 
-    Slot positions derived from the crop of the 5-slot bar at (321, 192, 1318, 263).
+    Under a dimmed popup every slot reads as filled; popups are handled
+    right after each click, before this is asked again.
 
     Returns:
         Number of filled slots (0-5).
     """
+    global _empty_slots
+    if _empty_slots is None:
+        _empty_slots = cv2.imread(EMPTY_SLOTS_REF)
+        if _empty_slots is None:
+            raise FileNotFoundError(EMPTY_SLOTS_REF)
     if screenshot is None:
         screenshot = take_screenshot()
 
-    # Slot bar: x=321, w=1318 → each slot ~264px wide
-    # Slot centers at 1440p: 321 + 132, +264, +264, +264, +264
     slot_centers_x = [453, 717, 980, 1244, 1507]
-    slot_y_start = 230  # Inner area of slot (skip top border)
-    slot_y_end = 420    # Inner area of slot (skip bottom border)
-    slot_half_w = 100   # Check a 200px wide region centered on each slot
+    y0, y1, half_w = 230, 420, 100  # inner area of each slot
 
     filled = 0
     for cx in slot_centers_x:
-        region = screenshot[slot_y_start:slot_y_end, cx - slot_half_w:cx + slot_half_w]
-        std = np.std(region)
-        if std > 30:  # Filled slots have much more visual variation than empty ones
+        x0, x1 = cx - half_w, cx + half_w
+        diff = cv2.absdiff(screenshot[y0:y1, x0:x1], _empty_slots[y0:y1, x0:x1])
+        if np.mean(diff) > 10:
             filled += 1
-
     return filled
 
 
@@ -1021,7 +1032,15 @@ def run_trade_in_loop(category_name):
 
         # Any other popup (Too Many Items, the dark server ERROR dialog, ...).
         # dismiss_any_popup also spots the dark ones by their OK button.
-        if dismiss_any_popup("unexpected popup"):
+        # The same item raises the same popup again, so move past it; a popup
+        # that keeps coming back ends the category via no_change_count.
+        trace("item_click_result", screenshot=popup_screen, note=f"item {item_index}")
+        if dismiss_any_popup(f"popup after item {item_index}"):
+            item_index += 1
+            no_change_count += 1
+            if no_change_count >= max_no_change:
+                print(f"  [done] {max_no_change} items in a row with no change — category exhausted.")
+                break
             continue
 
         # No popup — item was added directly
@@ -1534,13 +1553,16 @@ def open_one_drop(attempts=1, reveal_timeout=2.0):
     """
     for attempt in range(attempts):
         check_abort()
+        trace("drop_preview_before_open")
         try:
             click_image(DROP_TEMPLATES["open_button"], timeout=4, delay_after=0.25)
         except TimeoutError:
             return False
 
         try:
-            click_first(DROP_TEMPLATES["reveal_ok"], timeout=reveal_timeout)
+            # A stall is expected (see above), not worth a screenshot.
+            click_first(DROP_TEMPLATES["reveal_ok"], timeout=reveal_timeout,
+                        debug=False)
             time.sleep(DROP_SETTLE)
             return True
         except TimeoutError:
@@ -1548,6 +1570,7 @@ def open_one_drop(attempts=1, reveal_timeout=2.0):
                 # Something else is on screen; let the caller re-orient.
                 return False
             print(f"      . OPEN DROP click {attempt + 1} did not register")
+            trace("drop_stall")
             time.sleep(DROP_SETTLE)
 
     return False
