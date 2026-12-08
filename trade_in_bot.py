@@ -1019,12 +1019,9 @@ def run_trade_in_loop(category_name):
             item_index += 1
             continue
 
-        # Check for any other popup (Too Many Items, etc.)
-        popup_region = popup_screen[550:650, 950:1600]
-        if np.mean(popup_region) > 120:
-            print("    [popup] Unexpected popup — dismissing")
-            click_at(1280, 830, "unexpected popup OK")
-            time.sleep(0.3)
+        # Any other popup (Too Many Items, the dark server ERROR dialog, ...).
+        # dismiss_any_popup also spots the dark ones by their OK button.
+        if dismiss_any_popup("unexpected popup"):
             continue
 
         # No popup — item was added directly
@@ -1516,14 +1513,17 @@ def discover_drop_flow(frames=14, interval=0.4, open_it=False):
     return paths
 
 
-def open_one_drop(attempts=2, reveal_timeout=3.0):
+def open_one_drop(attempts=1, reveal_timeout=2.0):
     """Click OPEN DROP on the preview and dismiss the reveal that follows.
 
-    Rocket League silently drops clicks that land while a menu is still
-    animating, so a single click is not enough. An exhausted stack looks the
-    same from the outside - the preview stays up and OPEN DROP simply stops
-    responding - so a run of failed clicks means "this stack is empty", not
-    "the bot is broken".
+    An exhausted stack looks the same from the outside - the preview stays
+    up and OPEN DROP simply stops responding - so a failed click means "back
+    out to the grid", not "the bot is broken".
+
+    One attempt by default: across 30 logged stalls, all came right after a
+    reveal, a second click on the same preview never worked, and backing out
+    to the grid and re-opening the tile always did. The reveal shows within
+    1.1 s of the click (91 samples), so 2 s is a safe wait.
 
     Args:
         attempts: How many times to click OPEN DROP before giving up.
@@ -1547,7 +1547,7 @@ def open_one_drop(attempts=2, reveal_timeout=3.0):
             if not is_on_drop_preview():
                 # Something else is on screen; let the caller re-orient.
                 return False
-            print(f"      . OPEN DROP click {attempt + 1} did not register, retrying")
+            print(f"      . OPEN DROP click {attempt + 1} did not register")
             time.sleep(DROP_SETTLE)
 
     return False
